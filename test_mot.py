@@ -68,14 +68,44 @@ def test_files_are_shared_fairly():
     assert import_data.share_out({"a": 5}, 3) == [["a"], [], []]
 
 
+def test_first_details_of_a_vehicle_are_kept(tmp_path):
+    rows = [make_sample.HEADER, changed(test_id="5"), changed(test_id="2", colour="red")]
+    (tmp_path / "x.csv").write_text("\n".join(map(",".join, rows)))
+    db = sqlite3.connect(":memory:")
+    db.executescript(shard.SCHEMA + import_data.WAITING)
+    import_data.load(db, tmp_path / "x.csv")
+    db.executescript(import_data.SORT)
+    assert db.execute("SELECT colour FROM vehicle").fetchall() == [("BLUE",)]
+
+
+def test_big_files_are_cut_into_pieces():
+    assert import_data.cut({"a": 25, "b": 10, "c": 0}, piece=10) == {
+        ("a", 0, 10): 10, ("a", 10, 20): 10, ("a", 20, 25): 5, ("b", 0, 10): 10}
+
+
+def test_every_line_is_read_once_wherever_the_file_is_cut(tmp_path):
+    path = tmp_path / "x.csv"
+    text = "\n".join([",".join(make_sample.HEADER)] + [",".join(changed(test_id=str(9 ** n))) for n in range(5)])
+    for content in (text, text + "\n"):
+        path.write_text(content)
+        for piece in range(1, len(content) + 2):
+            db = sqlite3.connect(":memory:")
+            db.executescript(shard.SCHEMA + import_data.WAITING)
+            loads = [import_data.load(db, *part) for part in import_data.cut({path: len(content)}, piece)]
+            assert (sum(good for good, _ in loads), sum(bad for _, bad in loads)) == (5, 0)
+            db.executescript(import_data.SORT)
+            assert [i for i, in db.execute("SELECT test_id FROM test ORDER BY 1")] == [9 ** n for n in range(5)]
+
+
 @pytest.mark.parametrize("delimiter", [",", "|"])
 def test_commas_and_quotes_inside_cells(tmp_path, delimiter):
     colour = '"SILVER, \\"TWO\\" TONE"'
     lines = [delimiter.join(make_sample.HEADER), delimiter.join(changed(colour=colour)), "broken row"]
     (tmp_path / "x.csv").write_text("\n".join(lines))
     db = sqlite3.connect(":memory:")
-    db.executescript(shard.SCHEMA)
+    db.executescript(shard.SCHEMA + import_data.WAITING)
     assert import_data.load(db, tmp_path / "x.csv") == (1, 1)
+    db.executescript(import_data.SORT)
     assert db.execute("SELECT colour FROM vehicle").fetchone() == ('SILVER, "TWO" TONE',)
 
 
